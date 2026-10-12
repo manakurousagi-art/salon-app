@@ -98,6 +98,15 @@ html,body{height:100%;overflow:hidden;background:var(--bg);font-family:'Hiragino
 .uz{border:2px dashed var(--bdr);border-radius:var(--r);padding:30px;text-align:center;color:var(--txt-s);cursor:pointer;background:var(--bg);font-size:14px;}
 .empty{text-align:center;padding:50px 20px;color:var(--txt-s);font-size:14px;}
 .ei{font-size:40px;margin-bottom:12px;}
+.mk-kpi{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px;}
+.mk-k{background:var(--card);border:1px solid var(--bdr);border-radius:var(--r);padding:10px;text-align:center;}
+.mk-k b{display:block;font-size:20px;color:var(--pri-d);}
+.mk-k span{font-size:11px;color:var(--txt-s);}
+.mk-row{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--bdr);}
+.mk-row:last-child{border-bottom:none;}
+.mk-act{display:flex;gap:6px;flex-shrink:0;}
+.mk-act a,.mk-act button{padding:6px 10px;border-radius:20px;border:1px solid var(--bdr);background:var(--bg);font-size:12px;cursor:pointer;font-family:inherit;color:var(--txt);text-decoration:none;}
+.mk-done{opacity:.45;}
 #toast{position:fixed;bottom:80px;left:50%;transform:translateX(-50%) translateY(20px);background:var(--txt);color:white;padding:10px 20px;border-radius:25px;font-size:13px;font-weight:600;opacity:0;transition:all .3s;z-index:9999;white-space:nowrap;pointer-events:none;}
 #toast.show{opacity:1;transform:translateX(-50%) translateY(0);}
 </style>
@@ -125,6 +134,10 @@ html,body{height:100%;overflow:hidden;background:var(--bg);font-family:'Hiragino
     <div id="screen-search" class="screen">
       <div class="srch"><input class="si" id="si" placeholder="🔍 名前・フリガナで検索" oninput="doSearch(this.value)"></div>
       <div class="scroll" id="search-body"><div class="empty"><div class="ei">🔍</div>名前またはフリガナで検索</div></div>
+    </div>
+    <div id="screen-mk" class="screen">
+      <div class="sf" id="mk-sf"></div>
+      <div class="scroll" id="mk-body"></div>
     </div>
     <div id="screen-csv" class="screen">
       <div class="scroll">
@@ -156,6 +169,7 @@ html,body{height:100%;overflow:hidden;background:var(--bg);font-family:'Hiragino
   <div id="bnav">
     <button class="nb active" onclick="swTab('list',this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>予約</button>
     <button class="nb" onclick="swTab('search',this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>検索</button>
+    <button class="nb" onclick="swTab('mk',this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11l18-8-8 18-2-8-8-2z"/></svg>集客</button>
     <button class="nb" onclick="swTab('csv',this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>CSV</button>
   </div>
 </div>
@@ -497,6 +511,181 @@ function swTab(n,btn){
   btn.classList.add('active');
   if(n==='list')renderList();
   if(n==='csv')renderStaff();
+  if(n==='mk')renderMk();
+}
+// ===== 集客（サロンボードCSVの来店データからフォロー対象を抽出） =====
+var mkSeg = 'repeat';
+var MK_SEGS = [
+  ['repeat','🔁 リピート促進'],
+  ['second','🌱 2回目誘導'],
+  ['lost','💤 休眠掘り起こし'],
+  ['bday','🎂 誕生月'],
+  ['stats','📊 分析']
+];
+var MK_TPL_DEF = {
+  repeat: '{name}様\nいつもありがとうございます♪\n前回のご来店から{days}日が経ちました。そろそろリペアの時期です✨\nご予約はホットペッパーからどうぞ！',
+  second: '{name}様\n先日はご来店ありがとうございました！その後まつげの調子はいかがですか？\n2回目のご来店もお待ちしております✨',
+  lost: '{name}様\nお久しぶりです！お元気でしょうか？\n最近のまつげのお悩みなど、お気軽にご相談ください。またお会いできるのを楽しみにしています♪',
+  bday: '{name}様\nお誕生日おめでとうございます🎂\n誕生月にご来店いただくと特典をご用意しております♪ご予約お待ちしております！'
+};
+function mkTpl(){
+  var t = {};
+  try { t = JSON.parse(localStorage.getItem('mkTpl')||'{}'); } catch(e){}
+  Object.keys(MK_TPL_DEF).forEach(function(k){ if(!t[k]) t[k] = MK_TPL_DEF[k]; });
+  return t;
+}
+function mkEsc(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(ch){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch];}); }
+function mkDaysBetween(a,b){ return Math.round((new Date(b+'T00:00:00') - new Date(a+'T00:00:00'))/86400000); }
+
+// 顧客ごとの来店日（今日以前・重複なし）と未来予約を集計
+function mkInfo(c, today){
+  var visits = [], future = null, first = null;
+  (c.reservations||[]).forEach(function(r){
+    if(!r.date || r.status==='cancel') return;
+    if(r.date <= today){
+      if(visits.indexOf(r.date)<0) visits.push(r.date);
+      if(!first || r.date < first.date) first = r;
+    } else if(!future || r.date < future) future = r.date;
+  });
+  visits.sort();
+  var last = visits[visits.length-1] || '';
+  return {c:c, visits:visits, last:last, first:first, future:future,
+          days: last ? mkDaysBetween(last, today) : null,
+          contacted: c.mk_contacted && last && c.mk_contacted >= last};
+}
+
+function mkSegment(seg, infos, today){
+  var m = today.slice(5,7), nm = String(new Date().getMonth()+2 > 12 ? 1 : new Date().getMonth()+2).padStart(2,'0');
+  var list = infos.filter(function(x){
+    if(seg==='bday') return x.c.birthday && (x.c.birthday.slice(5,7)===m || x.c.birthday.slice(5,7)===nm);
+    if(!x.last || x.future) return false;
+    if(seg==='repeat') return x.visits.length>=2 && x.days>=21 && x.days<=45;
+    if(seg==='second') return x.visits.length===1 && x.days>=7 && x.days<=45;
+    if(seg==='lost')   return x.days>45 && x.days<=365;
+    return false;
+  });
+  list.sort(function(a,b){
+    if(a.contacted!==b.contacted) return a.contacted?1:-1;
+    if(seg==='bday') return a.c.birthday.slice(5).localeCompare(b.c.birthday.slice(5));
+    return (b.days||0)-(a.days||0);
+  });
+  return list;
+}
+
+function renderMk(){
+  var today = fmt(new Date());
+  var infos = customers.map(function(c){ return mkInfo(c, today); });
+  document.getElementById('mk-sf').innerHTML = MK_SEGS.map(function(s){
+    var n = s[0]==='stats' ? '' : ' '+mkSegment(s[0], infos, today).filter(function(x){return !x.contacted;}).length;
+    return '<button class="sfb'+(s[0]===mkSeg?' active':'')+'" onclick="mkSeg=\''+s[0]+'\';renderMk()">'+s[1]+n+'</button>';
+  }).join('');
+  var body = document.getElementById('mk-body');
+  if(!customers.length){
+    body.innerHTML = '<div class="empty"><div class="ei">📥</div>まずはCSVタブからサロンボードの予約CSVを取り込んでください</div>';
+    return;
+  }
+  body.innerHTML = mkSeg==='stats' ? mkStats(infos, today) : mkListHtml(mkSeg, infos, today);
+}
+
+var MK_DESC = {
+  repeat: '前回来店から3〜6週間・次回予約なし。リペア時期のお声がけ対象です。',
+  second: '初回来店から1〜6週間・まだ2回目がない方。2回目来店が定着のカギです。',
+  lost: '最終来店から45日〜1年・次回予約なし。他店に流れる前にフォローを。',
+  bday: '今月・来月が誕生月の方（基本情報に生年月日を登録した方のみ）。'
+};
+var _mkList = [];
+function mkListHtml(seg, infos, today){
+  _mkList = mkSegment(seg, infos, today);
+  var html = '<div style="font-size:12px;color:var(--txt-s);margin:0 2px 10px">'+MK_DESC[seg]+'</div>';
+  if(!_mkList.length) return html+'<div class="empty"><div class="ei">🎉</div>対象のお客様はいません</div>';
+  html += '<div class="card">';
+  _mkList.forEach(function(x,i){
+    var c = x.c, sub;
+    if(seg==='bday') sub = '🎂 '+c.birthday.slice(5).replace('-','/')+(x.last?' ・最終 '+x.last:'');
+    else sub = '最終来店 '+x.last+'（'+x.days+'日前）・来店'+x.visits.length+'回';
+    var phone = (c.phone||'').replace(/[^\d+]/g,'');
+    html += '<div class="mk-row'+(x.contacted?' mk-done':'')+'">'
+      +'<div class="cinf" style="cursor:pointer" onclick="openDet(\''+c.id+'\')"><div class="cnm">'+mkEsc(c.name)+'</div>'
+      +'<div class="cmn">'+mkEsc(sub)+(x.contacted?' ・✅ 連絡済 '+c.mk_contacted:'')+'</div></div>'
+      +'<div class="mk-act">'
+      +(phone?'<a href="tel:'+phone+'">📞</a><a href="sms:'+phone+'&body='+encodeURIComponent(mkMsg(seg,x))+'">💬</a>':'')
+      +'<button onclick="mkCopy('+i+')">📋</button>'
+      +'<button onclick="mkMark('+i+')">'+(x.contacted?'↩︎':'✅')+'</button>'
+      +'</div></div>';
+  });
+  html += '</div>';
+  html += '<div class="card"><div style="padding:12px 14px;font-size:13px;font-weight:700;color:var(--txt-s);background:var(--bg);border-bottom:1px solid var(--bdr)">✏️ メッセージ文面</div><div style="padding:12px 14px">'
+    +'<textarea class="ft" id="mk-tpl" style="min-height:110px" onchange="mkSaveTpl(\''+seg+'\',this.value)">'+mkEsc(mkTpl()[seg])+'</textarea>'
+    +'<div style="font-size:11px;color:var(--txt-s);margin-top:6px">{name}＝お名前、{days}＝前回来店からの日数 に置き換わります。📋でコピーしてLINE・SMS・ホットペッパーのメッセージに貼り付けできます。</div></div></div>';
+  return html;
+}
+function mkMsg(seg, x){
+  return mkTpl()[seg].replace(/\{name\}/g, x.c.name||'').replace(/\{days\}/g, x.days==null?'':x.days);
+}
+function mkSaveTpl(seg, v){
+  var t = mkTpl(); t[seg] = v;
+  try { localStorage.setItem('mkTpl', JSON.stringify(t)); } catch(e){}
+  toast('文面を保存しました');
+  renderMk();
+}
+function mkCopy(i){
+  var text = mkMsg(mkSeg, _mkList[i]);
+  var done = function(){ toast('メッセージをコピーしました'); };
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(done, function(){ mkCopyFallback(text); done(); });
+  } else { mkCopyFallback(text); done(); }
+}
+function mkCopyFallback(text){
+  var ta = document.createElement('textarea'); ta.value = text; ta.style.position='fixed'; ta.style.opacity='0';
+  document.body.appendChild(ta); ta.select(); try{ document.execCommand('copy'); }catch(e){} ta.remove();
+}
+function mkMark(i){
+  var x = _mkList[i];
+  x.c.mk_contacted = x.contacted ? '' : fmt(new Date());
+  sv(x.c);
+  renderMk();
+}
+
+function mkStats(infos, today){
+  var ym = today.slice(0,7);
+  var visitedThisMonth = 0, newThisMonth = 0;
+  var cohort = 0, cohortRet = 0;
+  var routes = {};
+  infos.forEach(function(x){
+    if(x.visits.some(function(d){return d.slice(0,7)===ym;})) visitedThisMonth++;
+    if(!x.visits.length) return;
+    var f = x.visits[0];
+    if(f.slice(0,7)===ym) newThisMonth++;
+    var age = mkDaysBetween(f, today);
+    if(age>=45 && age<=365){ cohort++; if(x.visits.length>=2 || x.future) cohortRet++; }
+    if(age<=90){
+      var r = (x.first && x.first.route) || mkReason(x.c) || '不明';
+      routes[r] = (routes[r]||0)+1;
+    }
+  });
+  var rate = cohort ? Math.round(cohortRet/cohort*100)+'%' : '−';
+  var html = '<div class="mk-kpi">'
+    +'<div class="mk-k"><b>'+visitedThisMonth+'</b><span>今月の来店人数</span></div>'
+    +'<div class="mk-k"><b>'+newThisMonth+'</b><span>今月の新規</span></div>'
+    +'<div class="mk-k"><b>'+rate+'</b><span>新規→2回目率</span></div></div>'
+    +'<div style="font-size:11px;color:var(--txt-s);margin:-4px 2px 12px">新規→2回目率：初回来店が45日〜1年前のお客様（'+cohort+'人）のうち、2回目以降の来店・予約がある割合</div>';
+  var keys = Object.keys(routes).sort(function(a,b){return routes[b]-routes[a];});
+  var total = keys.reduce(function(s,k){return s+routes[k];},0);
+  html += '<div class="card"><div style="padding:12px 14px;font-size:13px;font-weight:700;color:var(--txt-s);background:var(--bg);border-bottom:1px solid var(--bdr)">🧭 新規の来店経路（直近90日）</div><div style="padding:12px 14px">';
+  if(!total) html += '<div style="font-size:13px;color:var(--txt-s)">データがありません</div>';
+  keys.forEach(function(k){
+    var pct = Math.round(routes[k]/total*100);
+    html += '<div style="margin-bottom:8px"><div style="display:flex;justify-content:space-between;font-size:13px"><span>'+mkEsc(k)+'</span><span>'+routes[k]+'人（'+pct+'%）</span></div>'
+      +'<div style="height:8px;background:var(--pri-l);border-radius:4px;margin-top:3px"><div style="height:100%;width:'+pct+'%;background:var(--pri);border-radius:4px"></div></div></div>';
+  });
+  html += '<div style="font-size:11px;color:var(--txt-s);margin-top:6px">※ 経路はサロンボードCSVの「予約経路」列、なければカウンセリングの「ご来店のきっかけ」から集計します（この機能追加後に取り込んだCSVから反映）。</div></div></div>';
+  return html;
+}
+function mkReason(c){
+  var L = {hp:'ホットペッパー',intro:'ご紹介',insta:'インスタグラム',other:'その他'};
+  var ks = ['counsel_exte','counsel_perm','counsel_wax'];
+  for(var i=0;i<ks.length;i++){ var r = (c[ks[i]]||{}).reason; if(r && r.length) return L[r[0]]||r[0]; }
+  return '';
 }
 
 // ===== CALENDAR PICKER =====
@@ -1448,7 +1637,7 @@ function parseCSV(txt){
                  (r.date===date && r.time===time && r.staff===staff);
         });
         if(!dup){
-          ex.reservations.push({date:date,time:time,menu:menu,staff:staff,status:resStatus,bookingNum:bookingNum});
+          ex.reservations.push({date:date,time:time,menu:menu,staff:staff,status:resStatus,bookingNum:bookingNum,route:route});
           updated++;
           // 変更マーク
           ex.updated_at = new Date().toISOString();
@@ -1464,7 +1653,7 @@ function parseCSV(txt){
         name: name,
         kana: kana||name,
         phone: phone,
-        reservations: date ? [{date:date,time:time,menu:menu,staff:staff,status:resStatus,bookingNum:bookingNum}] : [],
+        reservations: date ? [{date:date,time:time,menu:menu,staff:staff,status:resStatus,bookingNum:bookingNum,route:route}] : [],
         records: [],
         signed_exte:false, signed_perm:false, signed_wax:false,
         updated_at: new Date().toISOString(),

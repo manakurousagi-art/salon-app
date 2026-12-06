@@ -128,7 +128,7 @@ html,body{height:100%;overflow:hidden;background:var(--bg);font-family:'Hiragino
     </div>
     <div id="screen-csv" class="screen">
       <div class="scroll">
-        <div class="card"><div style="padding:12px 14px;font-size:13px;font-weight:700;color:#2E7D32;background:#E8F5E9;border-bottom:1px solid #C8E6C9">☁️ クラウド同期</div><div style="padding:12px 14px"><div style="font-size:13px;color:var(--txt-s);margin-bottom:10px">複数台のiPadでデータを共有できます<br><span style="font-size:11px;color:var(--acc)">※ 5分ごとに自動同期 / すぐ反映したい時は「今すぐ取得」</span></div><button class="btn bp bb2" onclick="syncFromCloud().then(function(){toast('☁️ 最新データを取得しました');})">📥 今すぐ取得</button><button class="btn bs bb2" style="margin-top:8px" onclick="pushAllToCloud().then(function(){toast('☁️ クラウドに保存しました');})">📤 全データをクラウドに保存</button></div></div>
+        <div class="card"><div style="padding:12px 14px;font-size:13px;font-weight:700;color:#2E7D32;background:#E8F5E9;border-bottom:1px solid #C8E6C9">☁️ クラウド同期</div><div style="padding:12px 14px"><div style="font-size:13px;color:var(--txt-s);margin-bottom:10px">複数台のiPadでデータを共有できます<br><span style="font-size:11px;color:var(--acc)">※ 10分ごとに自動同期 / すぐ反映したい時は「今すぐ取得」</span></div><button class="btn bp bb2" onclick="syncFromCloud().then(function(){toast('☁️ 最新データを取得しました');})">📥 今すぐ取得</button><button class="btn bs bb2" style="margin-top:8px" onclick="pushAllToCloud().then(function(){toast('☁️ クラウドに保存しました');})">📤 全データをクラウドに保存</button></div></div>
         <div class="card"><div style="padding:12px 14px;font-size:13px;font-weight:700;color:var(--txt-s);background:var(--bg);border-bottom:1px solid var(--bdr)">📥 サロンボード CSV取込</div><div style="padding:12px 14px">
           <div class="uz" onclick="document.getElementById('cf').click()"><div style="font-size:32px;margin-bottom:8px">📂</div><div>CSVファイルを選択</div><div style="font-size:12px;margin-top:4px">UTF-8 / Shift-JIS 自動判別</div></div>
           <input type="file" id="cf" accept=".csv" style="display:none" onchange="handleCSV(this)">
@@ -217,24 +217,27 @@ async function syncToCloud() {
     // 変更があった顧客（_dirty=true）だけプッシュする
     var dirties = customers.filter(function(c){ return c._dirty; });
     if(dirties.length === 0) return;
-    // 直前に同期していれば pre-push GET は不要（egress削減）
-    var recentlySync = _lastSyncAt && (Date.now() - new Date(_lastSyncAt).getTime()) < 60000;
+    // 直前2分以内に同期済みなら pre-push GET をスキップ（egress削減）
+    var recentlySync = _lastSyncAt && (Date.now() - new Date(_lastSyncAt).getTime()) < 120000;
     for(var i=0; i<dirties.length; i++) {
       var c = dirties[i];
       var ts = c.updated_at || new Date().toISOString();
       c.updated_at = ts;
       try {
         // ★ プッシュ前にクラウドの最新を取得して、消してはいけないものを守る
+        // 直前2分以内に同期済みならGETをスキップ（無料プランのegress節約）
         var cloudData = null;
-        try {
-          var existing = await supaFetch('GET', 'customers?id=eq.' + encodeURIComponent(c.id) + '&select=data');
-          if(existing && existing.length > 0 && existing[0].data){
-            cloudData = existing[0].data;
-            // 施術記録はマージ（両方残す）
-            c.records = mergeRecords(c.records || [], cloudData.records || []);
+        if(!recentlySync){
+          try {
+            var existing = await supaFetch('GET', 'customers?id=eq.' + encodeURIComponent(c.id) + '&select=data');
+            if(existing && existing.length > 0 && existing[0].data){
+              cloudData = existing[0].data;
+              // 施術記録はマージ（両方残す）
+              c.records = mergeRecords(c.records || [], cloudData.records || []);
+            }
+          } catch(mergeErr){
+            console.warn('pre-push merge failed', mergeErr);
           }
-        } catch(mergeErr){
-          console.warn('pre-push merge failed', mergeErr);
         }
         var dataCopy = {};
         for(var k in c){ if(k !== '_dirty') dataCopy[k] = c[k]; }
@@ -1887,14 +1890,34 @@ setTimeout(function(){
     }
   } catch(e){}
 }, 2500);
-// 起動時にクラウドから自動取得
+// 起動時にクラウドから自動取得（3秒後、画面表示後に実行）
 setTimeout(function(){
   syncFromCloud().catch(function(e){console.warn('auto sync failed',e);});
-},1500);
-// 5分ごとに自動同期（egress削減のため長めに）
+},3000);
+// 10分ごとに自動同期（無料プランのegress節約のため間隔を長めに）
 setInterval(function(){
   syncFromCloud().catch(function(e){console.warn('auto sync failed',e);});
-},300000);
+},600000);
+// ===== 休眠防止ping（無料プランのプロジェクト休眠を防ぐ） =====
+// Supabaseの無料プランは2週間アクセスなしで休眠するため、
+// 3日に1回、最小限のリクエストを送って休眠を防ぐ
+(function keepAlive(){
+  var KEEP_ALIVE_KEY = '_supaKeepAlive';
+  var INTERVAL_MS = 3 * 24 * 60 * 60 * 1000; // 3日
+  function ping(){
+    var last = parseInt(localStorage.getItem(KEEP_ALIVE_KEY) || '0');
+    if(Date.now() - last < INTERVAL_MS) return; // 3日経ってなければスキップ
+    // 超軽量リクエスト（1件だけ取得、データ転送最小化）
+    supaFetch('GET', 'customers?select=id&limit=1').then(function(){
+      localStorage.setItem(KEEP_ALIVE_KEY, Date.now().toString());
+      console.log('Supabase keep-alive ping sent');
+    }).catch(function(e){ console.warn('keep-alive ping failed', e); });
+  }
+  // 起動時に確認
+  setTimeout(ping, 10000);
+  // 1日に1回確認（3日経っていたらpingする）
+  setInterval(ping, 24 * 60 * 60 * 1000);
+})();
 
 
 </script>
